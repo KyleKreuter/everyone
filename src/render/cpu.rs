@@ -129,10 +129,9 @@ fn dist2(p: [f32; 2], cell: [f32; 2]) -> f32 {
     dx * dx + dy * dy
 }
 
-impl Renderer for CpuRenderer {
-    fn render(&mut self, t: f32, out: &mut [u8]) -> Result<(), RenderError> {
-        self.particles
-            .positions(&self.params, t, &mut self.positions);
+impl CpuRenderer {
+    /// Draws the frame of the current positions.
+    fn draw(&mut self, out: &mut [u8]) {
         self.splat();
         for step in self.steps.clone() {
             self.flood(step);
@@ -148,6 +147,30 @@ impl Renderer for CpuRenderer {
                 };
                 px.copy_from_slice(&rgba.to_le_bytes());
             });
+    }
+}
+
+impl Renderer for CpuRenderer {
+    fn render(&mut self, t: f32, out: &mut [u8]) -> Result<(), RenderError> {
+        self.particles
+            .positions(&self.params, t, &mut self.positions);
+        self.draw(out);
+        Ok(())
+    }
+
+    fn render_positions(
+        &mut self,
+        positions: &[[f32; 2]],
+        out: &mut [u8],
+    ) -> Result<(), RenderError> {
+        assert_eq!(
+            positions.len(),
+            self.particles.len(),
+            "one position per particle"
+        );
+        self.positions.clear();
+        self.positions.extend_from_slice(positions);
+        self.draw(out);
         Ok(())
     }
 
@@ -162,7 +185,7 @@ mod tests {
     use crate::assign::{Assignment, still_image};
     use crate::mapping::Mapping;
     use crate::motion::MotionOptions;
-    use crate::prepare::Size;
+    use crate::prepare::{Size, upscale_cells};
     use crate::rng::SplitMix64;
     use image::{Rgb, RgbImage, RgbaImage};
 
@@ -182,7 +205,7 @@ mod tests {
     }
 
     fn render_rgb(mapping: &Mapping, options: &MotionOptions, t: f32) -> RgbImage {
-        let particles = Particles::new(mapping, options);
+        let particles = Particles::new(mapping, options, mapping.size);
         let params = MotionParams::new(options, mapping.size);
         let mut r = CpuRenderer::new(particles, params);
         let mut buf = vec![0u8; mapping.size.len() * 4];
@@ -206,12 +229,52 @@ mod tests {
     }
 
     #[test]
+    fn given_positions_render_like_the_flow_motion() {
+        let mapping = noise_mapping(32, 18, 6);
+        let options = MotionOptions::default();
+        let particles = Particles::new(&mapping, &options, mapping.size);
+        let params = MotionParams::new(&options, mapping.size);
+        let mut positions = Vec::new();
+        particles.positions(&params, 0.4, &mut positions);
+        let mut r = CpuRenderer::new(particles, params);
+        let bytes = mapping.size.len() * 4;
+        let (mut a, mut b) = (vec![0u8; bytes], vec![0u8; bytes]);
+        r.render(0.4, &mut a).unwrap();
+        r.render_positions(&positions, &mut b).unwrap();
+        assert_eq!(a, b);
+    }
+
+    #[test]
+    fn cells_are_drawn_as_blocks_at_the_start_and_end() {
+        let mapping = noise_mapping(16, 9, 8);
+        let size = Size::new(64, 36).unwrap();
+        let options = MotionOptions {
+            swirl: 80.0,
+            ..Default::default()
+        };
+        let particles = Particles::new(&mapping, &options, size);
+        let mut r = CpuRenderer::new(particles, MotionParams::new(&options, size));
+        let mut buf = vec![0u8; size.len() * 4];
+        let rgb = |buf: &[u8]| {
+            let rgba = RgbaImage::from_raw(size.width, size.height, buf.to_vec()).unwrap();
+            image::DynamicImage::ImageRgba8(rgba).to_rgb8()
+        };
+        r.render(0.0, &mut buf).unwrap();
+        assert_eq!(rgb(&buf), upscale_cells(&mapping.source, size));
+        r.render(1.0, &mut buf).unwrap();
+        assert_eq!(
+            rgb(&buf),
+            upscale_cells(&still_image(&mapping.source, &mapping.assignment), size)
+        );
+    }
+
+    #[test]
     fn clustered_pixels_fill_the_whole_frame() {
         // All pixels move to the left half: the right half must show their colours too.
         let size = Size::new(32, 8).unwrap();
         let source = RgbImage::from_pixel(32, 8, Rgb([200, 10, 10]));
         let mapping = Mapping::new(source, Assignment((0..256).collect()));
-        let mut particles = Particles::new(&mapping, &MotionOptions::default());
+        let mut particles = Particles::new(&mapping, &MotionOptions::default(), mapping.size);
         for (i, p) in particles.end.iter_mut().enumerate() {
             *p = [(i % 16) as f32 * 0.5 + 0.25, (i / 32) as f32 + 0.5];
         }
@@ -236,7 +299,7 @@ mod tests {
         let size = Size::new(4, 4).unwrap();
         let source = RgbImage::from_fn(4, 4, |x, y| Rgb([(x * 60) as u8, (y * 60) as u8, 99]));
         let mapping = Mapping::new(source, Assignment((0..16).collect()));
-        let mut particles = Particles::new(&mapping, &MotionOptions::default());
+        let mut particles = Particles::new(&mapping, &MotionOptions::default(), mapping.size);
         // Pixel 0 lands at the edge of cell (1, 1), pixel 15 near its centre.
         particles.end[0] = [1.05, 1.05];
         particles.end[15] = [1.55, 1.45];
@@ -261,7 +324,7 @@ mod tests {
             stagger: 0.3,
             ..Default::default()
         };
-        let particles = Particles::new(&mapping, &options);
+        let particles = Particles::new(&mapping, &options, mapping.size);
         let params = MotionParams::new(&options, mapping.size);
         let mut r = CpuRenderer::new(particles, params);
         let mut buf = vec![0u8; mapping.size.len() * 4];

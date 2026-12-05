@@ -7,7 +7,9 @@ conventional file extension is `.evm`.
 
 ## Layout
 
-All integers are unsigned and little-endian. `W` is the width and `H` the height.
+All integers are unsigned and little-endian. `W` is the width and `H` the height. Both
+describe the cell grid: with `--cells`, one entry stands for one cell, which the
+renderer draws as a block at the output size; without it, cells are pixels.
 
 | Offset | Size in bytes | Content |
 |---|---|---|

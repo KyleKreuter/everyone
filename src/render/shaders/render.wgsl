@@ -125,7 +125,8 @@ fn cell_of(p: vec2<f32>) -> vec2<u32> {
     return vec2<u32>(u32(cy) * params.width + u32(cx), bitcast<u32>(dx * dx + dy * dy));
 }
 
-// Computes every position and records, per cell, the smallest distance to its centre.
+// Computes every position of the flow motion and records, per cell, the smallest
+// distance to its centre.
 @compute @workgroup_size(256)
 fn place(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
     let i = thread_index(gid, groups);
@@ -135,6 +136,18 @@ fn place(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups)
     let p = position(starts[i], ends[i], delays[i], params.t);
     positions[i] = p;
     let c = cell_of(p);
+    atomicMin(&cells_out[c.x], c.y);
+}
+
+// Like `place`, for positions uploaded by the host. A separate entry point keeps the
+// code generated for `place` unchanged, so both backends keep agreeing on flow frames.
+@compute @workgroup_size(256)
+fn place_given(@builtin(global_invocation_id) gid: vec3<u32>, @builtin(num_workgroups) groups: vec3<u32>) {
+    let i = thread_index(gid, groups);
+    if (i >= params.count) {
+        return;
+    }
+    let c = cell_of(positions[i]);
     atomicMin(&cells_out[c.x], c.y);
 }
 

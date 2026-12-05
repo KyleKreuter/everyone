@@ -7,6 +7,11 @@
 //! points by rank and moves each source point by the difference along that direction.
 //! Pairing two equally large sorted lists by rank is always a permutation, so the
 //! pairing of the last iteration is a one-to-one assignment.
+//!
+//! The pairing of one projection matches points that are close along that direction
+//! only. A refinement pass therefore swaps the source pixels of neighbouring reference
+//! positions whenever the swap lowers the summed squared 5D distance, which removes most
+//! of the noise and shortens the paths.
 
 use image::{Rgb, RgbImage};
 use rayon::prelude::*;
@@ -37,6 +42,12 @@ impl Default for AssignOptions {
         }
     }
 }
+
+/// Reference positions within this many pixels along x and y are swap candidates.
+const REFINE_RADIUS: i32 = 2;
+
+/// Largest number of refinement sweeps.
+const REFINE_SWEEPS: u32 = 16;
 
 /// Allowed range of [`AssignOptions::iterations`].
 pub const ITERATIONS: std::ops::RangeInclusive<u32> = 1..=1024;
@@ -160,7 +171,57 @@ pub fn assign(
         }
         progress(iteration);
     }
+    let source_points = features(source, options.proximity);
+    refine(&source_points, &target, reference.width(), &mut assignment);
     Assignment(assignment)
+}
+
+fn dist2(a: &Point, b: &Point) -> f32 {
+    let mut d = 0.0f32;
+    for c in 0..DIMS {
+        let x = a[c] - b[c];
+        d += x * x;
+    }
+    d
+}
+
+/// Swaps the source pixels of neighbouring reference positions while that lowers the
+/// summed squared distance between source and reference points.
+///
+/// The sweeps run in a fixed order on one thread, so the result is deterministic.
+fn refine(source: &[Point], target: &[Point], width: u32, assignment: &mut [u32]) {
+    let w = width as i32;
+    let h = (assignment.len() / width as usize) as i32;
+    // Half of the neighbourhood: every unordered pair of positions is visited once.
+    let offsets: Vec<(i32, i32)> = (0..=REFINE_RADIUS)
+        .flat_map(|dy| (-REFINE_RADIUS..=REFINE_RADIUS).map(move |dx| (dx, dy)))
+        .filter(|&(dx, dy)| dy > 0 || dx > 0)
+        .collect();
+    for _ in 0..REFINE_SWEEPS {
+        let mut swaps = 0u64;
+        for y in 0..h {
+            for x in 0..w {
+                let t = (y * w + x) as usize;
+                for &(dx, dy) in &offsets {
+                    let (ux, uy) = (x + dx, y + dy);
+                    if ux < 0 || ux >= w || uy >= h {
+                        continue;
+                    }
+                    let u = (uy * w + ux) as usize;
+                    let (a, b) = (assignment[t] as usize, assignment[u] as usize);
+                    let now = dist2(&source[a], &target[t]) + dist2(&source[b], &target[u]);
+                    let swapped = dist2(&source[b], &target[t]) + dist2(&source[a], &target[u]);
+                    if swapped < now {
+                        assignment.swap(t, u);
+                        swaps += 1;
+                    }
+                }
+            }
+        }
+        if swaps == 0 {
+            break;
+        }
+    }
 }
 
 /// Builds the rearranged image: each position shows the colour of its assigned source pixel.
@@ -217,6 +278,35 @@ mod tests {
 
     fn run(a: &RgbImage, b: &RgbImage, options: AssignOptions) -> Assignment {
         assign(a, b, &options, |_| {})
+    }
+
+    fn total_cost(source: &[Point], target: &[Point], assignment: &[u32]) -> f64 {
+        assignment
+            .iter()
+            .enumerate()
+            .map(|(t, &s)| f64::from(dist2(&source[s as usize], &target[t])))
+            .sum()
+    }
+
+    #[test]
+    fn refinement_lowers_the_cost_and_keeps_a_permutation() {
+        let (a, b) = (noise(48, 32, 21), noise(48, 32, 22));
+        let (source, target) = (features(&a, 0.3), features(&b, 0.3));
+        let mut rng = SplitMix64::new(9);
+        let mut assignment: Vec<u32> = (0..48 * 32).collect();
+        for i in (1..assignment.len()).rev() {
+            let j = (rng.next_u64() % (i as u64 + 1)) as usize;
+            assignment.swap(i, j);
+        }
+        let before = total_cost(&source, &target, &assignment);
+        refine(&source, &target, 48, &mut assignment);
+        let after = total_cost(&source, &target, &assignment);
+        assert!(after < before * 0.8, "before {before}, after {after}");
+        assert!(Assignment(assignment.clone()).is_permutation());
+        // A second refinement finds nothing left to swap.
+        let again = assignment.clone();
+        refine(&source, &target, 48, &mut assignment);
+        assert_eq!(assignment, again);
     }
 
     #[test]

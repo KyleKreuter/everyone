@@ -90,6 +90,53 @@ impl Size {
     pub fn is_empty(&self) -> bool {
         self.len() == 0
     }
+
+    /// Cell grid with `cells` cells along the longer side and the same aspect ratio.
+    ///
+    /// The shorter side is rounded to the nearest whole number of cells and has at least
+    /// [`MIN_SIDE`] cells. `None`, or a value of at least the longer side, gives one cell
+    /// per pixel.
+    pub fn cell_grid(&self, cells: Option<u32>) -> Size {
+        let long = self.width.max(self.height);
+        let Some(cells) = cells.filter(|&c| c < long) else {
+            return *self;
+        };
+        let cells = cells.max(MIN_SIDE);
+        let scale = |side: u32| {
+            let scaled =
+                (u64::from(side) * u64::from(cells) + u64::from(long) / 2) / u64::from(long);
+            (scaled as u32).max(MIN_SIDE)
+        };
+        Size {
+            width: scale(self.width),
+            height: scale(self.height),
+        }
+    }
+}
+
+/// Smallest number of cells along the longer side.
+pub const MIN_CELLS: u32 = MIN_SIDE;
+
+/// Enlarges a cell image to `size` so that every pixel shows the cell whose centre is
+/// nearest to the pixel centre, the lower cell index on equal distance.
+///
+/// This is the image that the renderer shows when no cell has moved.
+pub fn upscale_cells(image: &RgbImage, size: Size) -> RgbImage {
+    let (gw, gh) = image.dimensions();
+    if (gw, gh) == (size.width, size.height) {
+        return image.clone();
+    }
+    let index = |pixel: u32, cells: u32, side: u32| -> u32 {
+        // Cell i has its centre at (i + 0.5) * side / cells. The nearest centre to the
+        // pixel centre c is i = c * cells / side - 0.5, rounded half down.
+        let scale = f64::from(side) / f64::from(cells);
+        let c = f64::from(pixel) + 0.5;
+        ((c / scale - 1.0).ceil().max(0.0) as u32).min(cells - 1)
+    };
+    let columns: Vec<u32> = (0..size.width).map(|x| index(x, gw, size.width)).collect();
+    RgbImage::from_fn(size.width, size.height, |x, y| {
+        *image.get_pixel(columns[x as usize], index(y, gh, size.height))
+    })
 }
 
 impl Default for Size {
@@ -274,6 +321,31 @@ mod tests {
         assert!(err.contains("3840x2160"), "{err}");
         assert!("1x100".parse::<Size>().is_err());
         assert!("100".parse::<Size>().is_err());
+    }
+
+    #[test]
+    fn cell_grids_keep_the_aspect_ratio() {
+        let hd = Size::default();
+        assert_eq!(hd.cell_grid(None), hd);
+        assert_eq!(hd.cell_grid(Some(1920)), hd);
+        assert_eq!(hd.cell_grid(Some(5000)), hd);
+        assert_eq!(hd.cell_grid(Some(128)), Size::new(128, 72).unwrap());
+        assert_eq!(
+            Size::new(810, 1080).unwrap().cell_grid(Some(128)),
+            Size::new(96, 128).unwrap()
+        );
+        assert_eq!(hd.cell_grid(Some(2)), Size::new(2, 2).unwrap());
+    }
+
+    #[test]
+    fn upscaled_cells_are_blocks_for_whole_factors() {
+        let cells = gradient(4, 3);
+        let out = upscale_cells(&cells, Size::new(16, 12).unwrap());
+        for (x, y, p) in out.enumerate_pixels() {
+            assert_eq!(p, cells.get_pixel(x / 4, y / 4));
+        }
+        let same = upscale_cells(&cells, Size::new(4, 3).unwrap());
+        assert_eq!(same, cells);
     }
 
     #[test]

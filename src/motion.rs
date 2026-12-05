@@ -34,6 +34,16 @@ impl Easing {
     }
 }
 
+/// How the cells move from their source to their assigned places.
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
+pub enum MotionStyle {
+    /// Every cell follows its own smooth path, shaped by easing, stagger and swirl.
+    #[default]
+    Flow,
+    /// The cells move as a crowd that pushes and flows around itself (simulated).
+    Swarm,
+}
+
 /// How the start delay of each pixel is chosen.
 #[derive(Clone, Copy, Debug, Default, PartialEq, Eq, clap::ValueEnum)]
 pub enum StaggerPattern {
@@ -180,11 +190,15 @@ pub fn curl(x: f32, y: f32, seed: u32) -> [f32; 2] {
     [dvdy, -dvdx]
 }
 
-/// Per-pixel data of the motion. Index `i` is source pixel `i`.
+/// Per-cell data of the motion. Index `i` is source cell `i`.
+///
+/// Positions are in output pixels. With one cell per pixel, a cell is a pixel.
 #[derive(Clone, Debug)]
 pub struct Particles {
     /// Output size.
     pub size: Size,
+    /// Size of the cell grid of the mapping.
+    pub grid: Size,
     /// Centre of the source position.
     pub start: Vec<[f32; 2]>,
     /// Centre of the assigned position.
@@ -201,18 +215,37 @@ pub fn pixel_center(index: usize, width: u32) -> [f32; 2] {
     [(index % w) as f32 + 0.5, (index / w) as f32 + 0.5]
 }
 
+/// Output pixels per cell along x and y.
+pub fn cell_scale(grid: Size, size: Size) -> [f32; 2] {
+    [
+        size.width as f32 / grid.width as f32,
+        size.height as f32 / grid.height as f32,
+    ]
+}
+
+/// Centre of cell `index` of `grid`, in output pixels.
+pub fn cell_center(index: usize, grid: Size, scale: [f32; 2]) -> [f32; 2] {
+    let [x, y] = pixel_center(index, grid.width);
+    if scale == [1.0, 1.0] {
+        [x, y]
+    } else {
+        [x * scale[0], y * scale[1]]
+    }
+}
+
 impl Particles {
-    /// Builds the particles of a mapping.
-    pub fn new(mapping: &Mapping, options: &MotionOptions) -> Self {
-        let size = mapping.size;
-        let n = size.len();
+    /// Builds the particles of a mapping rendered at the output size `size`.
+    pub fn new(mapping: &Mapping, options: &MotionOptions, size: Size) -> Self {
+        let grid = mapping.size;
+        let scale = cell_scale(grid, size);
+        let n = grid.len();
         let start: Vec<[f32; 2]> = (0..n)
             .into_par_iter()
-            .map(|i| pixel_center(i, size.width))
+            .map(|i| cell_center(i, grid, scale))
             .collect();
         let mut end = vec![[0.0f32; 2]; n];
         for (t, &s) in mapping.assignment.0.iter().enumerate() {
-            end[s as usize] = pixel_center(t, size.width);
+            end[s as usize] = cell_center(t, grid, scale);
         }
         let (w, h) = (size.width as f32, size.height as f32);
         let max_radius = (w * w + h * h).sqrt() * 0.5;
@@ -225,7 +258,7 @@ impl Particles {
                     let (dx, dy) = (x - w * 0.5, y - h * 0.5);
                     ((dx * dx + dy * dy).sqrt() / max_radius).min(1.0)
                 }
-                StaggerPattern::Sweep => (start[i][0] - 0.5) / (w - 1.0),
+                StaggerPattern::Sweep => (i % grid.width as usize) as f32 / (grid.width - 1) as f32,
             })
             .collect();
         let color = mapping
@@ -236,6 +269,7 @@ impl Particles {
             .collect();
         Self {
             size,
+            grid,
             start,
             end,
             delay,
@@ -303,7 +337,7 @@ mod tests {
     fn endpoints_are_exact() {
         let m = mapping(16, 9);
         for options in all_options() {
-            let particles = Particles::new(&m, &options);
+            let particles = Particles::new(&m, &options, m.size);
             let params = MotionParams::new(&options, m.size);
             let mut pos = Vec::new();
             particles.positions(&params, 0.0, &mut pos);
@@ -363,7 +397,7 @@ mod tests {
             stagger: 0.5,
             ..Default::default()
         };
-        let particles = Particles::new(&m, &options);
+        let particles = Particles::new(&m, &options, m.size);
         let params = MotionParams::new(&options, m.size);
         let mut pos = Vec::new();
         particles.positions(&params, 0.1, &mut pos);
@@ -391,7 +425,7 @@ mod tests {
             stagger: 0.0,
             ..Default::default()
         };
-        let particles = Particles::new(&m, &straight);
+        let particles = Particles::new(&m, &straight, m.size);
         let mut pos = Vec::new();
 
         particles.positions(&MotionParams::new(&straight, m.size), 0.5, &mut pos);
@@ -431,8 +465,8 @@ mod tests {
                 pattern,
                 ..Default::default()
             };
-            let a = Particles::new(&m, &options);
-            let b = Particles::new(&m, &options);
+            let a = Particles::new(&m, &options, m.size);
+            let b = Particles::new(&m, &options, m.size);
             assert_eq!(a.delay, b.delay);
             assert!(
                 a.delay.iter().all(|d| (0.0..=1.0).contains(d)),

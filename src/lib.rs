@@ -5,8 +5,8 @@
 //!
 //! 1. [`prepare`] loads the source and the reference image and fits both to one size.
 //! 2. [`assign`] decides which source pixel moves to which reference position.
-//! 3. [`motion`] and [`timeline`] describe where every pixel is in every frame, and
-//!    [`render`] turns those positions into frames on the GPU or the CPU.
+//! 3. [`motion`] (flow) or [`swarm`] and [`timeline`] describe where every cell is in
+//!    every frame, and [`render`] turns those positions into frames on the GPU or the CPU.
 //! 4. [`export`] writes the frames to a video, a GIF or a PNG sequence.
 //!
 //! A computed assignment can be saved and loaded with [`mapping`].
@@ -20,4 +20,5 @@ pub mod pipeline;
 pub mod prepare;
 pub mod render;
 pub mod rng;
+pub mod swarm;
 pub mod timeline;

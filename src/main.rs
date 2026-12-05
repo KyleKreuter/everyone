@@ -18,9 +18,10 @@ use everyone::export::{
     self, FfmpegSettings, FfmpegSink, Format, FrameSink, NullSink, PngSequenceSink,
 };
 use everyone::mapping::Mapping;
-use everyone::motion::{MotionOptions, MotionParams, Particles};
+use everyone::motion::{MotionOptions, MotionParams, MotionStyle, Particles};
 use everyone::prepare::{self, Size};
-use everyone::render;
+use everyone::render::{self, Renderer};
+use everyone::swarm;
 use everyone::timeline::{Timeline, TimelineOptions};
 use ui::Ui;
 
@@ -148,7 +149,7 @@ fn assign_options(args: &AssignmentArgs) -> AssignOptions {
     }
 }
 
-/// Loads both images and computes the mapping.
+/// Loads both images at the cell grid and computes the mapping.
 fn compute_mapping(
     ui: &Ui,
     source: &Path,
@@ -158,14 +159,12 @@ fn compute_mapping(
 ) -> Result<Mapping> {
     let started = Instant::now();
     let spinner = ui.spinner("Loading images");
-    let load = |path: &Path| {
-        prepare::prepare(
-            path,
-            prepare_args.size,
-            prepare_args.fit,
-            prepare_args.background,
-        )
-    };
+    let grid = prepare_args.size.cell_grid(prepare_args.cells);
+    if grid != prepare_args.size {
+        ui.debug(&format!("cell grid: {grid}"));
+    }
+    let load =
+        |path: &Path| prepare::prepare(path, grid, prepare_args.fit, prepare_args.background);
     let (source_img, reference_img) = rayon::join(|| load(source), || load(reference));
     let (source_img, reference_img) = (source_img?, reference_img?);
     spinner.finish_and_clear();
@@ -179,7 +178,7 @@ fn compute_mapping(
     });
     bar.finish_and_clear();
     ui.debug(&format!(
-        "assigned {} pixels in {:.2?}, mean travel {:.1} pixels",
+        "assigned {} cells in {:.2?}, mean travel {:.1} cells",
         assignment.0.len(),
         started.elapsed(),
         assignment.mean_travel(source_img.width())
@@ -190,12 +189,12 @@ fn compute_mapping(
 fn write_side_outputs(
     ui: &Ui,
     mapping: &Mapping,
+    size: Size,
     still: Option<&Path>,
     save_mapping: Option<&Path>,
 ) -> Result<()> {
     if let Some(path) = still {
-        mapping
-            .still_image()
+        prepare::upscale_cells(&mapping.still_image(), size)
             .save(path)
             .with_context(|| format!("cannot write still image '{}'", path.display()))?;
         ui.info(&format!("Wrote {}", path.display()));
@@ -207,31 +206,53 @@ fn write_side_outputs(
     Ok(())
 }
 
-/// Renders the timeline of a mapping and writes it with the planned export.
+/// Renders the timeline of a mapping at the output size and writes it with the planned
+/// export.
 fn animate(
     ui: &Ui,
     mapping: &Mapping,
+    size: Size,
     motion: &MotionArgs,
     seed: u64,
     plan: &ExportPlan,
 ) -> Result<()> {
     let started = Instant::now();
     let options = motion_options(motion, seed);
-    let particles = Particles::new(mapping, &options);
-    let params = MotionParams::new(&options, mapping.size);
+    let particles = Particles::new(mapping, &options, size);
+    let params = MotionParams::new(&options, size);
+    let timeline = Timeline::new(&timeline_options(motion));
+
+    let trajectory = match motion.style {
+        MotionStyle::Flow => None,
+        MotionStyle::Swarm => {
+            let sim_started = Instant::now();
+            let bar = ui.bar("Simulating swarm", u64::from(timeline.motion_frames));
+            let trajectory = swarm::simulate(&particles, timeline.motion_frames, seed, |f| {
+                bar.set_position(u64::from(f))
+            })?;
+            bar.finish_and_clear();
+            ui.debug(&format!(
+                "simulated {} cells with {} substeps per step in {:.2?}",
+                particles.len(),
+                swarm::substeps(particles.grid),
+                sim_started.elapsed()
+            ));
+            Some(trajectory)
+        }
+    };
+
     let mut renderer = render::create(motion.backend, particles, params, |msg| ui.notice(msg))?;
     ui.debug(&format!("renderer: {}", renderer.description()));
-
-    let timeline = Timeline::new(&timeline_options(motion));
-    let sink = plan.sink(ui, mapping.size)?;
+    let sink = plan.sink(ui, size)?;
     let bar = ui.bar("Rendering frames", timeline.len() as u64);
-    everyone::pipeline::run(
-        renderer.as_mut(),
-        &timeline,
-        mapping.size.len() * 4,
-        sink,
-        |done| bar.set_position(done as u64),
-    )?;
+    let renderer: &mut dyn Renderer = renderer.as_mut();
+    let render = |frame: u32, out: &mut [u8]| match &trajectory {
+        Some(trajectory) => renderer.render_positions(trajectory.positions(frame), out),
+        None => renderer.render(timeline.time(frame), out),
+    };
+    everyone::pipeline::run(render, &timeline, size.len() * 4, sink, |done| {
+        bar.set_position(done as u64)
+    })?;
     bar.finish_and_clear();
     let target = match plan.format {
         Format::Null => "nothing (null format)".to_string(),
@@ -241,7 +262,7 @@ fn animate(
         "Wrote {target}: {} frames at {} fps, {} in {:.1} s",
         timeline.len(),
         motion.fps,
-        mapping.size,
+        size,
         started.elapsed().as_secs_f32()
     ));
     Ok(())
@@ -261,10 +282,18 @@ fn morph(ui: &Ui, args: cli::MorphArgs) -> Result<()> {
     write_side_outputs(
         ui,
         &mapping,
+        args.prepare.size,
         args.still.as_deref(),
         args.save_mapping.as_deref(),
     )?;
-    animate(ui, &mapping, &args.motion, args.assign.seed, &plan)
+    animate(
+        ui,
+        &mapping,
+        args.prepare.size,
+        &args.motion,
+        args.assign.seed,
+        &plan,
+    )
 }
 
 fn assign_command(ui: &Ui, args: cli::AssignArgs) -> Result<()> {
@@ -280,6 +309,7 @@ fn assign_command(ui: &Ui, args: cli::AssignArgs) -> Result<()> {
     write_side_outputs(
         ui,
         &mapping,
+        args.prepare.size,
         args.outputs.still.as_deref(),
         args.outputs.save_mapping.as_deref(),
     )
@@ -287,6 +317,16 @@ fn assign_command(ui: &Ui, args: cli::AssignArgs) -> Result<()> {
 
 fn render_command(ui: &Ui, args: cli::RenderArgs) -> Result<()> {
     let mapping = Mapping::load(&args.mapping)?;
-    let plan = ExportPlan::new(ui, &args.export, mapping.size, args.motion.fps)?;
-    animate(ui, &mapping, &args.motion, args.seed, &plan)
+    let size = args.size.unwrap_or(mapping.size);
+    if size.width < mapping.size.width || size.height < mapping.size.height {
+        usage_error(
+            ErrorKind::InvalidValue,
+            format!(
+                "--size {size} is smaller than the cell grid {} of the mapping",
+                mapping.size
+            ),
+        );
+    }
+    let plan = ExportPlan::new(ui, &args.export, size, args.motion.fps)?;
+    animate(ui, &mapping, size, &args.motion, args.seed, &plan)
 }

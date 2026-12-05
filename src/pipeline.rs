@@ -6,7 +6,7 @@ use std::sync::Arc;
 use crossbeam_channel::bounded;
 
 use crate::export::{ExportError, FrameSink};
-use crate::render::{RenderError, Renderer};
+use crate::render::RenderError;
 use crate::timeline::Timeline;
 
 /// Number of frames that may wait for the writer thread.
@@ -23,12 +23,13 @@ pub enum PipelineError {
     Export(#[from] ExportError),
 }
 
-/// Renders every frame of `timeline` and writes it to `sink`.
+/// Renders every frame of `timeline` with `render` and writes it to `sink`.
 ///
-/// Consecutive output frames that show the same motion frame are rendered once.
-/// `progress` is called with the number of output frames handed to the writer.
+/// `render` receives a motion frame index and fills an RGBA8 buffer. Consecutive output
+/// frames that show the same motion frame are rendered once. `progress` is called with
+/// the number of output frames handed to the writer.
 pub fn run(
-    renderer: &mut dyn Renderer,
+    mut render: impl FnMut(u32, &mut [u8]) -> Result<(), RenderError>,
     timeline: &Timeline,
     frame_bytes: usize,
     sink: Box<dyn FrameSink>,
@@ -52,7 +53,7 @@ pub fn run(
             Some((m, frame)) if *m == motion_frame => Arc::clone(frame),
             _ => {
                 let mut buffer = vec![0u8; frame_bytes];
-                if let Err(err) = renderer.render(timeline.time(motion_frame), &mut buffer) {
+                if let Err(err) = render(motion_frame, &mut buffer) {
                     render_result = Err(err);
                     break;
                 }
@@ -86,6 +87,7 @@ pub fn run(
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::render::Renderer;
     use crate::timeline::TimelineOptions;
     use std::sync::Mutex;
 
@@ -96,6 +98,9 @@ mod tests {
             *self.0.lock().unwrap() += 1;
             out.fill((t * 255.0) as u8);
             Ok(())
+        }
+        fn render_positions(&mut self, _: &[[f32; 2]], _: &mut [u8]) -> Result<(), RenderError> {
+            unreachable!()
         }
         fn description(&self) -> String {
             "counting".into()
@@ -121,7 +126,7 @@ mod tests {
         let timeline = Timeline::new(&options);
         let mut renderer = CountingRenderer(Arc::clone(&renders));
         run(
-            &mut renderer,
+            |f, out| renderer.render(timeline.time(f), out),
             &timeline,
             4,
             Box::new(CollectSink(Arc::clone(&frames))),
@@ -171,7 +176,14 @@ mod tests {
     fn writer_errors_stop_the_pipeline() {
         let timeline = Timeline::new(&TimelineOptions::default());
         let mut renderer = CountingRenderer(Arc::new(Mutex::new(0)));
-        let err = run(&mut renderer, &timeline, 4, Box::new(FailingSink), |_| {}).unwrap_err();
+        let err = run(
+            |f, out| renderer.render(timeline.time(f), out),
+            &timeline,
+            4,
+            Box::new(FailingSink),
+            |_| {},
+        )
+        .unwrap_err();
         assert!(err.to_string().contains("boom"));
     }
 }

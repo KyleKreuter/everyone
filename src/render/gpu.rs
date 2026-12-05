@@ -48,6 +48,7 @@ pub struct GpuRenderer {
     /// Bind group 0 with cells A as input and B as output, and the reverse.
     groups: [wgpu::BindGroup; 2],
     steps: Vec<wgpu::BindGroup>,
+    positions: wgpu::Buffer,
     frame: wgpu::Buffer,
     readback: wgpu::Buffer,
     frame_bytes: u64,
@@ -56,6 +57,7 @@ pub struct GpuRenderer {
 struct Pipelines {
     clear: wgpu::ComputePipeline,
     place: wgpu::ComputePipeline,
+    place_given: wgpu::ComputePipeline,
     claim: wgpu::ComputePipeline,
     flood: wgpu::ComputePipeline,
     shade: wgpu::ComputePipeline,
@@ -187,6 +189,7 @@ impl GpuRenderer {
         let pipelines = Pipelines {
             clear: pipeline("clear"),
             place: pipeline("place"),
+            place_given: pipeline("place_given"),
             claim: pipeline("claim"),
             flood: pipeline("flood"),
             shade: pipeline("shade"),
@@ -211,7 +214,11 @@ impl GpuRenderer {
                 mapped_at_creation: false,
             })
         };
-        let positions = empty("positions", cells * 8, wgpu::BufferUsages::STORAGE);
+        let positions = empty(
+            "positions",
+            cells.max(particles.len() as u64) * 8,
+            wgpu::BufferUsages::STORAGE | wgpu::BufferUsages::COPY_DST,
+        );
         let cells_a = empty("cells a", cells * 4, wgpu::BufferUsages::STORAGE);
         let cells_b = empty("cells b", cells * 4, wgpu::BufferUsages::STORAGE);
         let frame_bytes = cells * 4;
@@ -303,6 +310,7 @@ impl GpuRenderer {
             pipelines,
             groups,
             steps,
+            positions,
             frame,
             readback,
             frame_bytes,
@@ -310,9 +318,12 @@ impl GpuRenderer {
     }
 }
 
-impl Renderer for GpuRenderer {
-    fn render(&mut self, t: f32, out: &mut [u8]) -> Result<(), RenderError> {
-        self.params.t = t;
+impl GpuRenderer {
+    /// Runs all passes with the current parameters and reads the frame back.
+    ///
+    /// With `given` the positions buffer already holds the positions; otherwise the
+    /// flow motion computes them.
+    fn draw(&mut self, given: bool, out: &mut [u8]) -> Result<(), RenderError> {
         self.queue
             .write_buffer(&self.params_buffer, 0, bytemuck::bytes_of(&self.params));
 
@@ -334,7 +345,11 @@ impl Renderer for GpuRenderer {
             pass.set_bind_group(0, &self.groups[0], &[]);
             pass.set_pipeline(&self.pipelines.clear);
             pass.dispatch_workgroups(cx, cy, 1);
-            pass.set_pipeline(&self.pipelines.place);
+            pass.set_pipeline(if given {
+                &self.pipelines.place_given
+            } else {
+                &self.pipelines.place
+            });
             pass.dispatch_workgroups(px, py, 1);
             pass.set_pipeline(&self.pipelines.claim);
             pass.dispatch_workgroups(px, py, 1);
@@ -374,6 +389,28 @@ impl Renderer for GpuRenderer {
         }
         self.readback.unmap();
         Ok(())
+    }
+}
+
+impl Renderer for GpuRenderer {
+    fn render(&mut self, t: f32, out: &mut [u8]) -> Result<(), RenderError> {
+        self.params.t = t;
+        self.draw(false, out)
+    }
+
+    fn render_positions(
+        &mut self,
+        positions: &[[f32; 2]],
+        out: &mut [u8],
+    ) -> Result<(), RenderError> {
+        assert_eq!(
+            positions.len(),
+            self.params.count as usize,
+            "one position per particle"
+        );
+        self.queue
+            .write_buffer(&self.positions, 0, bytemuck::cast_slice(positions));
+        self.draw(true, out)
     }
 
     fn description(&self) -> String {
@@ -431,7 +468,7 @@ mod tests {
         }
         let mapping = Mapping::new(source, Assignment(perm));
         let options = MotionOptions::default();
-        let particles = Particles::new(&mapping, &options);
+        let particles = Particles::new(&mapping, &options, mapping.size);
         let params = MotionParams::new(&options, mapping.size);
         let Some(mut gpu) = gpu_or_skip(&particles, params) else {
             return;
@@ -454,6 +491,53 @@ mod tests {
             } else {
                 let share = differing as f64 / mapping.size.len() as f64;
                 assert!(share <= 0.005, "t = {t}: {share} of the pixels differ");
+            }
+        }
+    }
+
+    #[test]
+    fn backends_agree_on_swarm_frames_with_cells() {
+        use crate::assign::Assignment;
+        use crate::mapping::Mapping;
+        use crate::motion::MotionOptions;
+        use crate::prepare::Size;
+        use crate::render::cpu::CpuRenderer;
+        use crate::swarm;
+        use image::{Rgb, RgbImage};
+
+        let (w, h) = (40u32, 24u32);
+        let source = RgbImage::from_fn(w, h, |x, y| Rgb([(x * 6) as u8, (y * 10) as u8, 77]));
+        let mapping = Mapping::new(source, Assignment((0..w * h).rev().collect()));
+        let size = Size::new(160, 96).unwrap();
+        let options = MotionOptions::default();
+        let particles = Particles::new(&mapping, &options, size);
+        let params = MotionParams::new(&options, size);
+        let trajectory = swarm::simulate(&particles, 20, 0, |_| {}).unwrap();
+        let Some(mut gpu) = gpu_or_skip(&particles, params) else {
+            return;
+        };
+        let mut cpu = CpuRenderer::new(particles, params);
+        let bytes = size.len() * 4;
+        let (mut a, mut b) = (vec![0u8; bytes], vec![0u8; bytes]);
+        for frame in [0, 5, 10, 15, 19] {
+            let positions = trajectory.positions(frame);
+            gpu.render_positions(positions, &mut a).unwrap();
+            cpu.render_positions(positions, &mut b).unwrap();
+            let differing = a
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
+                .filter(|(p, q)| p != q)
+                .count();
+            if frame == 0 || frame == 19 {
+                assert_eq!(differing, 0, "frame {frame}");
+            } else {
+                let share = differing as f64 / size.len() as f64;
+                assert!(
+                    share <= 0.005,
+                    "frame {frame}: {share} of the pixels differ"
+                );
             }
         }
     }

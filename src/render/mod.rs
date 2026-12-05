@@ -38,8 +38,16 @@ pub enum RenderError {
 
 /// Renders frames of one mapping.
 pub trait Renderer: Send {
-    /// Renders the frame at normalised time `t` into `out` as RGBA8, row by row.
+    /// Renders the frame at normalised time `t` of the flow motion into `out` as RGBA8,
+    /// row by row.
     fn render(&mut self, t: f32, out: &mut [u8]) -> Result<(), RenderError>;
+
+    /// Renders a frame with the given position of every particle, in output pixels.
+    fn render_positions(
+        &mut self,
+        positions: &[[f32; 2]],
+        out: &mut [u8],
+    ) -> Result<(), RenderError>;
 
     /// Human-readable description of the backend, for example the GPU adapter name.
     fn description(&self) -> String;
@@ -106,6 +114,9 @@ mod tests {
 
     impl Renderer for Dummy {
         fn render(&mut self, _: f32, _: &mut [u8]) -> Result<(), RenderError> {
+            Ok(())
+        }
+        fn render_positions(&mut self, _: &[[f32; 2]], _: &mut [u8]) -> Result<(), RenderError> {
             Ok(())
         }
         fn description(&self) -> String {

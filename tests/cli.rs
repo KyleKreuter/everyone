@@ -129,6 +129,8 @@ fn version_and_help() {
         "--encoder <NAME>",
         "--ffmpeg <PATH>",
         "--format <FORMAT>",
+        "--cells <N>",
+        "[default: flow]",
     ] {
         assert!(help.contains(expected), "help lacks {expected}:\n{help}");
     }
@@ -241,6 +243,45 @@ fn png_sequence_starts_at_source_and_ends_at_still() {
         rgb(&frames.join("frame_000004.png")),
         rgb(&f.path("still.png"))
     );
+}
+
+#[test]
+fn cells_and_swarm_motion() {
+    let f = Fixture::new();
+    let frames = f.path("swarm");
+    f.cmd("morph")
+        .args(["-o", &format!("{}/", frames.display())])
+        .args(["--still", &f.arg("still.png")])
+        .args(["--save-mapping", &f.arg("m.evm")])
+        .args(["--cells", "16", "--motion", "swarm"])
+        .args(short_animation())
+        .assert()
+        .success();
+    assert_eq!(frame_count(&frames), 5);
+    let first = rgb(&frames.join("frame_000000.png"));
+    let last = rgb(&frames.join("frame_000004.png"));
+    assert_eq!(first.dimensions(), (W, H));
+    assert_eq!(last, rgb(&f.path("still.png")));
+    // A 16x9 grid enlarged by 4 shows blocks of 4x4 equal pixels.
+    for (x, y, p) in first.enumerate_pixels() {
+        assert_eq!(p, first.get_pixel(x / 4 * 4, y / 4 * 4));
+    }
+
+    // The mapping holds the cell grid; render enlarges it to --size.
+    let big = f.path("big");
+    f.cmd("render")
+        .arg(f.arg("m.evm"))
+        .args(["-o", &format!("{}/", big.display()), "--size", "128x72"])
+        .args(short_animation())
+        .assert()
+        .success();
+    assert_eq!(rgb(&big.join("frame_000000.png")).dimensions(), (128, 72));
+    f.cmd("render")
+        .arg(f.arg("m.evm"))
+        .args(["--format", "null", "--size", "8x8"])
+        .assert()
+        .code(2)
+        .stderr(predicate::str::contains("cell grid 16x9"));
 }
 
 #[test]

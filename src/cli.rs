@@ -7,8 +7,8 @@ use clap::{Args, Parser, Subcommand};
 
 use everyone::assign::ITERATIONS;
 use everyone::export::Format;
-use everyone::motion::{Easing, MAX_STAGGER, StaggerPattern};
-use everyone::prepare::{Color, Fit, Size};
+use everyone::motion::{Easing, MAX_STAGGER, MotionStyle, StaggerPattern};
+use everyone::prepare::{Color, Fit, MIN_CELLS, Size};
 use everyone::render::Backend;
 use everyone::timeline::{MAX_FPS, MAX_SECONDS};
 
@@ -92,11 +92,14 @@ pub struct AssignOutputs {
 pub struct RenderArgs {
     /// Mapping file written by `everyone assign` or `everyone morph`.
     pub mapping: PathBuf,
+    /// Output size as WIDTHxHEIGHT, at least the cell grid of the mapping [default: the cell grid of the mapping].
+    #[arg(long, value_name = "WxH")]
+    pub size: Option<Size>,
     #[command(flatten)]
     pub motion: MotionArgs,
     #[command(flatten)]
     pub export: ExportArgs,
-    /// Seed of random stagger delays and of the swirl noise.
+    /// Seed of random stagger delays, of the swirl noise and of the swarm.
     #[arg(long, default_value_t = 0, help_heading = "Animation")]
     pub seed: u64,
 }
@@ -113,6 +116,9 @@ pub struct PrepareArgs {
     /// Colour behind transparent pixels and around `contain` images.
     #[arg(long, default_value = "#000000", value_name = "#RRGGBB")]
     pub background: Color,
+    /// Number of cells along the longer side; every cell moves as one block [default: one cell per pixel].
+    #[arg(long, value_name = "N", value_parser = clap::value_parser!(u32).range(i64::from(MIN_CELLS)..))]
+    pub cells: Option<u32>,
 }
 
 #[derive(Debug, Args)]
@@ -124,7 +130,7 @@ pub struct AssignmentArgs {
     /// Number of sliced optimal transport iterations (1 to 1024).
     #[arg(long, default_value_t = 64, value_parser = clap::value_parser!(u32).range(i64::from(*ITERATIONS.start())..=i64::from(*ITERATIONS.end())))]
     pub iterations: u32,
-    /// Seed of the assignment, of random stagger delays and of the swirl noise.
+    /// Seed of the assignment, of random stagger delays, of the swirl noise and of the swarm.
     #[arg(long, default_value_t = 0)]
     pub seed: u64,
 }
@@ -138,6 +144,9 @@ pub struct MotionArgs {
     /// Frames per second (1 to 240).
     #[arg(long, default_value_t = 60, value_parser = clap::value_parser!(u32).range(1..=i64::from(MAX_FPS)))]
     pub fps: u32,
+    /// How the cells move; `swarm` ignores easing, stagger and swirl.
+    #[arg(long = "motion", value_enum, default_value_t = MotionStyle::Flow)]
+    pub style: MotionStyle,
     /// Easing curve of each pixel's progress.
     #[arg(long, value_enum, default_value_t = Easing::EaseInOut)]
     pub easing: Easing,
