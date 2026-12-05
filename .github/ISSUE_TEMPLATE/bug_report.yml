@@ -1,0 +1,44 @@
+name: Bug report
+description: Something does not work as described in the documentation or the specs.
+labels: ["bug"]
+body:
+  - type: textarea
+    id: what-happened
+    attributes:
+      label: What happened
+      description: Describe the problem and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: command
+    attributes:
+      label: Command
+      description: The exact command you ran.
+      render: shell
+    validations:
+      required: true
+  - type: textarea
+    id: output
+    attributes:
+      label: Output
+      description: The output of the command with `--verbose`.
+      render: text
+  - type: input
+    id: version
+    attributes:
+      label: everyone version
+      description: Output of `everyone --version`.
+    validations:
+      required: true
+  - type: input
+    id: platform
+    attributes:
+      label: Operating system and GPU
+      placeholder: macOS 15.2, Apple M3 Pro
+    validations:
+      required: true
+  - type: input
+    id: ffmpeg
+    attributes:
+      label: ffmpeg version
+      description: First line of `ffmpeg -version`, if the problem involves video export.

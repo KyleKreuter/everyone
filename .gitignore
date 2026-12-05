@@ -1,0 +1,23 @@
+/target
+**/*.rs.bk
+*.pdb
+
+# Outputs of local runs
+*.mp4
+*.mov
+*.mkv
+*.webm
+*.gif
+*.evm
+/frames/
+/out/
+
+# Editors and OS files
+.idea/
+.vscode/
+*.iml
+.DS_Store
+Thumbs.db
+
+# Local Claude Code settings
+.claude/settings.local.json

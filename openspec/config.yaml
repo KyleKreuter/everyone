@@ -1,0 +1,20 @@
+schema: spec-driven
+
+context: |
+  everyone is a Rust command-line tool, published as open source under GPL-3.0-or-later.
+  Write all OpenSpec artifacts, code, comments and documentation in English.
+  The tool must build and run on macOS, Linux and Windows with stable Rust.
+  GPU work uses wgpu so that Metal, Vulkan and DirectX 12 all work; every GPU
+  feature needs a CPU path that produces the same frames, so tests and CI run
+  without a GPU.
+  Output must be deterministic: the same inputs and options give the same
+  bytes on the same backend.
+  Video encoding delegates to an external ffmpeg binary; the tool never
+  bundles or links ffmpeg.
+  Do not commit third-party images; tests and examples use generated images.
+
+rules:
+  tasks:
+    - Every task states how it is verified (test name, command or output file).
+  design:
+    - Name the alternatives considered for each decision.
