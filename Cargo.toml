@@ -18,7 +18,7 @@ clap = { version = "4.6", features = ["derive", "wrap_help"] }
 crossbeam-channel = "0.5"
 image = { version = "0.25", default-features = false, features = ["png", "jpeg", "webp", "bmp", "tiff", "gif"] }
 indicatif = "0.18"
-pollster = "0.4"
+pollster = "1.0"
 rayon = "1"
 thiserror = "2"
 wgpu = "31"
