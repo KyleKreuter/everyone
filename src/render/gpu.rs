@@ -443,8 +443,10 @@ mod tests {
             gpu.render(t, &mut a).unwrap();
             cpu.render(t, &mut b).unwrap();
             let differing = a
-                .chunks_exact(4)
-                .zip(b.chunks_exact(4))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .zip(b.as_chunks::<4>().0)
                 .filter(|(p, q)| p != q)
                 .count();
             if t == 0.0 || t == 1.0 {

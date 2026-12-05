@@ -207,7 +207,9 @@ impl FrameSink for PngSequenceSink {
         let path = self.dir.join(format!("frame_{:06}.png", self.next));
         // Frames are opaque; store RGB to keep the files smaller.
         let rgb: Vec<u8> = rgba
-            .chunks_exact(4)
+            .as_chunks::<4>()
+            .0
+            .iter()
             .flat_map(|p| [p[0], p[1], p[2]])
             .collect();
         image::save_buffer(

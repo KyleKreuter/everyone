@@ -223,7 +223,12 @@ mod tests {
         let mut r = CpuRenderer::new(particles, MotionParams::new(&options, size));
         let mut buf = vec![0u8; size.len() * 4];
         r.render(1.0, &mut buf).unwrap();
-        assert!(buf.chunks_exact(4).all(|p| p == [200, 10, 10, 255]));
+        assert!(
+            buf.as_chunks::<4>()
+                .0
+                .iter()
+                .all(|p| *p == [200, 10, 10, 255])
+        );
     }
 
     #[test]

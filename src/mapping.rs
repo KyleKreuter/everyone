@@ -184,8 +184,10 @@ impl Mapping {
         .expect("length checked");
         let assignment = Assignment(
             bytes[colors_end..]
-                .chunks_exact(4)
-                .map(|c| u32::from_le_bytes(c.try_into().expect("4 bytes")))
+                .as_chunks::<4>()
+                .0
+                .iter()
+                .map(|c| u32::from_le_bytes(*c))
                 .collect(),
         );
         if !assignment.is_permutation() {
